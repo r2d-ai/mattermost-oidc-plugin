@@ -49,6 +49,55 @@ func TestBuildIdentityProposalRejectsRegistryAndPaging(t *testing.T) {
 	require.Len(t, m.Rows, 205)
 }
 
+func TestBuildIdentityProposalSkipsIneligibleLegacy(t *testing.T) {
+	badID := model.NewId()
+	cases := []struct {
+		name  string
+		id    string
+		value []byte
+		user  *model.User
+	}{
+		{"invalid_uuid", "not-an-id", []byte("not-an-id"), nil},
+		{"deleted", badID, []byte(badID), &model.User{Id: badID, AuthService: AuthService, AuthData: model.NewPointer("sub"), DeleteAt: 1}},
+		{"bot", badID, []byte(badID), &model.User{Id: badID, AuthService: AuthService, AuthData: model.NewPointer("sub"), IsBot: true}},
+		{"wrong_auth_data", badID, []byte(badID), &model.User{Id: badID, AuthService: AuthService, AuthData: model.NewPointer("other-sub")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, a, _ := fixtureIdentity(t)
+			a.kv[KVOIDCUserPrefix+"sub"] = tc.value
+			if tc.user != nil {
+				a.users[tc.id] = tc.user
+			}
+			m, skipped, err := buildIdentityProposal(p, 2, "https://a.example", "client")
+			require.NoError(t, err)
+			require.Equal(t, 1, skipped)
+			require.Empty(t, m.Rows)
+		})
+	}
+}
+
+func TestBuildIdentityProposalRejectsBothRegistryPrefixes(t *testing.T) {
+	for _, prefix := range []string{identityPairPrefix, identityUserPrefix} {
+		t.Run(prefix, func(t *testing.T) {
+			p, a, _ := fixtureIdentity(t)
+			a.kv[prefix+"existing"] = []byte{1}
+			_, _, err := buildIdentityProposal(p, 2, "https://a.example", "client")
+			require.ErrorIs(t, err, ErrIdentityConflict)
+		})
+	}
+}
+
+func TestBuildIdentityProposalFailsOnUserReadError(t *testing.T) {
+	p, a, _ := fixtureIdentity(t)
+	id := model.NewId()
+	a.kv[KVOIDCUserPrefix+"sub-err"] = []byte(id)
+	a.users[id] = &model.User{Id: id, AuthService: AuthService, AuthData: model.NewPointer("sub-err")}
+	a.failUserID = id
+	_, _, err := buildIdentityProposal(p, 2, "https://a.example", "client")
+	require.ErrorIs(t, err, ErrIdentityUnavailable)
+}
+
 func TestWriteApprovalProposalExclusive(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "map.json")

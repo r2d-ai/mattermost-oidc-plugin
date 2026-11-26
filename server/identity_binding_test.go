@@ -25,6 +25,7 @@ type identityAPI struct {
 	users                             map[string]*model.User
 	creates, updates, sessions, joins int
 	readFail, loseCreate              bool
+	failUserID                        string
 	failKey                           string
 	beforeCAS                         func(string, []byte, []byte) *model.AppError
 }
@@ -105,6 +106,9 @@ func copyUser(u *model.User) *model.User {
 func (a *identityAPI) GetUser(id string) (*model.User, *model.AppError) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.failUserID != "" && id == a.failUserID {
+		return nil, failAPI()
+	}
 	if u := a.users[id]; u != nil {
 		return copyUser(u), nil
 	}

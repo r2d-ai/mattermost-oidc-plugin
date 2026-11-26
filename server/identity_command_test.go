@@ -70,6 +70,73 @@ func TestIdentityCommandPlan(t *testing.T) {
 	require.NoError(t, err)
 }
 
+type planLogCapture struct {
+	*lifecycleSessionAPI
+	lines []string
+}
+
+func (a *planLogCapture) LogInfo(msg string, kv ...any)  { a.lines = append(a.lines, msg) }
+func (a *planLogCapture) LogWarn(msg string, kv ...any)  { a.lines = append(a.lines, msg) }
+func (a *planLogCapture) LogError(msg string, kv ...any) { a.lines = append(a.lines, msg) }
+
+func TestIdentityCommandPlanDoesNotLeakIdentity(t *testing.T) {
+	p, a, _ := fixtureIdentity(t)
+	g, _, _ := p.readIdentityGate()
+	g.Status, g.Epoch = "frozen", 2
+	a.kv[identityGateKey], _ = json.Marshal(g)
+	id := model.NewId()
+	a.kv[KVOIDCUserPrefix+"secret-subject"] = []byte(id)
+	a.users[id] = &model.User{Id: id, AuthService: AuthService, AuthData: model.NewPointer("secret-subject")}
+	admin := &model.User{Id: model.NewId(), Roles: "system_admin"}
+	a.users[admin.Id] = admin
+	session := &model.Session{Id: model.NewId(), UserId: admin.Id, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}
+	capture := &planLogCapture{lifecycleSessionAPI: &lifecycleSessionAPI{a, session}}
+	p.SetAPI(capture)
+
+	dir := t.TempDir()
+	old := approvalProposalPath
+	approvalProposalPath = filepath.Join(dir, "map.json")
+	defer func() { approvalProposalPath = old }()
+
+	r, e := p.ExecuteCommand(&plugin.Context{SessionId: session.Id}, &model.CommandArgs{UserId: admin.Id, Command: "/oidc-identity plan"})
+	require.Nil(t, e)
+	require.Contains(t, r.Text, "outcome=ok")
+	require.NotContains(t, r.Text, "secret-subject")
+	require.NotContains(t, r.Text, id)
+	for _, line := range capture.lines {
+		require.NotContains(t, line, "secret-subject")
+		require.NotContains(t, line, id)
+	}
+}
+
+func TestIdentityCommandPlanRejectsOversizedProposal(t *testing.T) {
+	p, a, _ := fixtureIdentity(t)
+	g, _, _ := p.readIdentityGate()
+	g.Status, g.Epoch = "frozen", 2
+	a.kv[identityGateKey], _ = json.Marshal(g)
+	for i := 0; i < 3200; i++ {
+		id := model.NewId()
+		subject := "sub-" + id
+		a.kv[KVOIDCUserPrefix+subject] = []byte(id)
+		a.users[id] = &model.User{Id: id, AuthService: AuthService, AuthData: model.NewPointer(subject)}
+	}
+	admin := &model.User{Id: model.NewId(), Roles: "system_admin"}
+	a.users[admin.Id] = admin
+	session := &model.Session{Id: model.NewId(), UserId: admin.Id, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}
+	p.SetAPI(&lifecycleSessionAPI{a, session})
+
+	dir := t.TempDir()
+	old := approvalProposalPath
+	approvalProposalPath = filepath.Join(dir, "map.json")
+	defer func() { approvalProposalPath = old }()
+
+	r, e := p.ExecuteCommand(&plugin.Context{SessionId: session.Id}, &model.CommandArgs{UserId: admin.Id, Command: "/oidc-identity plan"})
+	require.Nil(t, e)
+	require.Contains(t, r.Text, "identity_unavailable")
+	_, err := os.Stat(approvalProposalPath)
+	require.True(t, os.IsNotExist(err))
+}
+
 func TestIdentityCommandPlanAuthorityAndGate(t *testing.T) {
 	p, a, _ := fixtureIdentity(t)
 	nonAdmin := &model.User{Id: model.NewId(), Roles: "system_user"}

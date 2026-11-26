@@ -115,7 +115,7 @@ func (p *Plugin) ExecuteCommand(pc *plugin.Context, args *model.CommandArgs) (*m
 			return reply("outcome=" + identityCommandOutcome(e) + " conflicts=1")
 		}
 		b, e := json.MarshalIndent(m, "", "  ")
-		if e != nil {
+		if e != nil || len(b) == 0 || len(b) > maxApprovalBytes {
 			return reply("outcome=" + identityCommandOutcome(ErrIdentityUnavailable) + " conflicts=1")
 		}
 		if e = writeApprovalProposal(approvalProposalPath, b); e != nil {

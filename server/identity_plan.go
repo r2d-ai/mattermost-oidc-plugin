@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"sort"
 	"strings"
 
@@ -45,8 +46,15 @@ func buildIdentityProposal(p *Plugin, epoch uint64, issuer, clientID string) (ap
 				return approvalMap{}, 0, ErrIdentityUnavailable
 			}
 			id := string(value)
+			if !model.IsValidId(id) {
+				skipped++
+				continue
+			}
 			user, appErr := p.API.GetUser(id)
-			if !model.IsValidId(id) || appErr != nil || user == nil || user.DeleteAt != 0 || user.IsBot ||
+			if appErr != nil && appErr.StatusCode != http.StatusNotFound {
+				return approvalMap{}, 0, ErrIdentityUnavailable
+			}
+			if appErr != nil || user == nil || user.DeleteAt != 0 || user.IsBot ||
 				user.AuthService != AuthService || user.AuthData == nil || *user.AuthData != subject {
 				skipped++
 				continue
