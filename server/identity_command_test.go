@@ -1,12 +1,16 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
-	"github.com/mattermost/mattermost/server/public/model"
-	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/plugin"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIdentityCommandAuthority(t *testing.T) {
@@ -37,6 +41,64 @@ func TestIdentityCommandStrictGrammar(t *testing.T) {
 		require.Contains(t, r.Text, "invalid_command")
 	}
 }
+func TestIdentityCommandPlan(t *testing.T) {
+	p, a, _ := fixtureIdentity(t)
+	g, _, _ := p.readIdentityGate()
+	g.Status, g.Epoch = "frozen", 2
+	a.kv[identityGateKey], _ = json.Marshal(g)
+	id := model.NewId()
+	a.kv[KVOIDCUserPrefix+"plan-sub"] = []byte(id)
+	a.users[id] = &model.User{Id: id, AuthService: AuthService, AuthData: model.NewPointer("plan-sub"), Roles: "system_user"}
+	admin := &model.User{Id: model.NewId(), Roles: "system_admin"}
+	a.users[admin.Id] = admin
+	session := &model.Session{Id: model.NewId(), UserId: admin.Id, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}
+	p.SetAPI(&lifecycleSessionAPI{a, session})
+
+	dir := t.TempDir()
+	old := approvalProposalPath
+	approvalProposalPath = filepath.Join(dir, "map.json")
+	defer func() { approvalProposalPath = old }()
+
+	pc := &plugin.Context{SessionId: session.Id}
+	r, e := p.ExecuteCommand(pc, &model.CommandArgs{UserId: admin.Id, Command: "/oidc-identity plan"})
+	require.Nil(t, e)
+	require.Contains(t, r.Text, "outcome=ok")
+	require.Contains(t, r.Text, "rows=1")
+	require.NotContains(t, r.Text, "plan-sub")
+	require.NotContains(t, r.Text, id)
+	_, err := os.Stat(approvalProposalPath)
+	require.NoError(t, err)
+}
+
+func TestIdentityCommandPlanAuthorityAndGate(t *testing.T) {
+	p, a, _ := fixtureIdentity(t)
+	nonAdmin := &model.User{Id: model.NewId(), Roles: "system_user"}
+	a.users[nonAdmin.Id] = nonAdmin
+	r, e := p.ExecuteCommand(nil, &model.CommandArgs{UserId: nonAdmin.Id, Command: "/oidc-identity plan"})
+	require.Nil(t, e)
+	require.Contains(t, r.Text, "authority_denied")
+
+	admin := &model.User{Id: model.NewId(), Roles: "system_admin"}
+	a.users[admin.Id] = admin
+	session := &model.Session{Id: model.NewId(), UserId: admin.Id, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}
+	p.SetAPI(&lifecycleSessionAPI{a, session})
+	pc := &plugin.Context{SessionId: session.Id}
+	dir := t.TempDir()
+	old := approvalProposalPath
+	approvalProposalPath = filepath.Join(dir, "map.json")
+	defer func() { approvalProposalPath = old }()
+
+	r, e = p.ExecuteCommand(pc, &model.CommandArgs{UserId: admin.Id, Command: "/oidc-identity plan"})
+	require.Nil(t, e)
+	require.Contains(t, r.Text, "identity_gate_closed")
+	_, err := os.Stat(approvalProposalPath)
+	require.True(t, os.IsNotExist(err))
+
+	r, e = p.ExecuteCommand(pc, &model.CommandArgs{UserId: admin.Id, Command: "/oidc-identity plan extra"})
+	require.Nil(t, e)
+	require.Contains(t, r.Text, "invalid_command")
+}
+
 func TestApprovedMapFileBounds(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "map.json")

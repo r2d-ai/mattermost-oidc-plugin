@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -12,6 +15,9 @@ import (
 )
 
 const identityApprovalPath = "/run/secrets/mm-oidc-identity-map.json"
+
+// Production always writes to the compile-time path; this variable permits filesystem tests.
+var approvalProposalPath = identityApprovalPath
 
 func readFixedApprovalFile() ([]byte, error) { return readRegularApprovalFile(identityApprovalPath) }
 
@@ -41,8 +47,20 @@ func readRegularApprovalFile(path string) ([]byte, error) {
 	}
 	return b, nil
 }
+// currentAdminSession requires a live ordinary administrator session belonging to the actor.
+func (p *Plugin) currentAdminSession(pc *plugin.Context, actor *model.User) error {
+	if pc == nil || !model.IsValidId(pc.SessionId) {
+		return ErrIdentityUnavailable
+	}
+	session, ae := p.API.GetSession(pc.SessionId)
+	if ae != nil || session == nil || session.Id != pc.SessionId || session.UserId != actor.Id || session.IsExpired() || session.IsIntegration() || session.Local {
+		return ErrIdentityUnavailable
+	}
+	return nil
+}
+
 func (p *Plugin) registerIdentityCommand() error {
-	return p.API.RegisterCommand(&model.Command{Trigger: "oidc-identity", DisplayName: "OIDC identity maintenance", AutoComplete: true, AutoCompleteDesc: "System administrators: status, approve-legacy <historical-issuer>, freeze, validate <sha256>, apply <sha256>, activate <sha256>", AutoCompleteHint: "status | approve-legacy <historical-issuer> | freeze | validate <sha256> | apply <sha256> | activate <sha256>"})
+	return p.API.RegisterCommand(&model.Command{Trigger: "oidc-identity", DisplayName: "OIDC identity maintenance", AutoComplete: true, AutoCompleteDesc: "System administrators: status, approve-legacy <historical-issuer>, plan, freeze, validate <sha256>, apply <sha256>, activate <sha256>", AutoCompleteHint: "status | approve-legacy <historical-issuer> | plan | freeze | validate <sha256> | apply <sha256> | activate <sha256>"})
 }
 func (p *Plugin) ExecuteCommand(pc *plugin.Context, args *model.CommandArgs) (*model.CommandResponse, *model.AppError) {
 	reply := func(text string) (*model.CommandResponse, *model.AppError) {
@@ -64,11 +82,7 @@ func (p *Plugin) ExecuteCommand(pc *plugin.Context, args *model.CommandArgs) (*m
 		if len(parts) != 3 {
 			return reply("invalid_command")
 		}
-		if pc == nil || !model.IsValidId(pc.SessionId) {
-			return reply("authority_denied")
-		}
-		session, ae := p.API.GetSession(pc.SessionId)
-		if ae != nil || session == nil || session.Id != pc.SessionId || session.UserId != actor.Id || session.IsExpired() || session.IsIntegration() || session.Local {
+		if p.currentAdminSession(pc, actor) != nil {
 			return reply("authority_denied")
 		}
 		if e := p.approveLegacyUpgrade(actor.Id, parts[2]); e != nil {
@@ -80,6 +94,35 @@ func (p *Plugin) ExecuteCommand(pc *plugin.Context, args *model.CommandArgs) (*m
 		}
 		p.API.LogInfo("OIDC legacy upgrade approved", "actor_id", actor.Id, "epoch", g.Epoch)
 		return reply(fmt.Sprintf("outcome=ok gate=%s epoch=%d legacy_upgrade=approved", g.Status, g.Epoch))
+	}
+	if sub == "plan" {
+		if len(parts) != 2 {
+			return reply("invalid_command")
+		}
+		if p.currentAdminSession(pc, actor) != nil {
+			return reply("authority_denied")
+		}
+		g, _, e := p.readIdentityGate()
+		if e != nil {
+			return reply("outcome=" + identityCommandOutcome(e) + " conflicts=1")
+		}
+		if g.Status != "frozen" {
+			return reply("outcome=" + identityCommandOutcome(ErrIdentityGateClosed) + " conflicts=1")
+		}
+		cfg := p.getConfiguration()
+		m, skipped, e := buildIdentityProposal(p, g.Epoch, configuredIssuer(cfg), cfg.ClientID)
+		if e != nil {
+			return reply("outcome=" + identityCommandOutcome(e) + " conflicts=1")
+		}
+		b, e := json.MarshalIndent(m, "", "  ")
+		if e != nil {
+			return reply("outcome=" + identityCommandOutcome(ErrIdentityUnavailable) + " conflicts=1")
+		}
+		if e = writeApprovalProposal(approvalProposalPath, b); e != nil {
+			return reply("outcome=" + identityCommandOutcome(e) + " conflicts=1")
+		}
+		sum := sha256.Sum256(b)
+		return reply(fmt.Sprintf("outcome=ok rows=%d skipped=%d sha256=%s", len(m.Rows), skipped, hex.EncodeToString(sum[:])))
 	}
 	if (sub == "status" || sub == "freeze") && len(parts) != 2 {
 		return reply("invalid_command")
