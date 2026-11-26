@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -45,4 +47,23 @@ func TestBuildIdentityProposalRejectsRegistryAndPaging(t *testing.T) {
 	m, _, err := buildIdentityProposal(p, 2, "https://a.example", "client")
 	require.NoError(t, err)
 	require.Len(t, m.Rows, 205)
+}
+
+func TestWriteApprovalProposalExclusive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "map.json")
+	first := []byte(`{"schema_version":1}`)
+	require.NoError(t, writeApprovalProposal(path, first))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, first, got)
+
+	require.ErrorIs(t, writeApprovalProposal(path, []byte("other")), ErrIdentityUnavailable)
+	got, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, first, got)
+
+	linkPath := filepath.Join(dir, "link")
+	require.NoError(t, os.Symlink(path, linkPath))
+	require.ErrorIs(t, writeApprovalProposal(linkPath, first), ErrIdentityUnavailable)
 }
