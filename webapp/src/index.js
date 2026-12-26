@@ -11,6 +11,7 @@ const isLoginPage = () => ['/login', '/login/'].includes(window.location.pathnam
 const DESKTOP_STATUS_TEXT = {
     starting: 'Redirecting to browser...',
     waiting: 'Authenticating in the browser, awaiting valid token.',
+    missing: 'This sign-in link has expired. Click the button to try again.',
     error: 'Something went wrong. Click the button to try again.',
 };
 

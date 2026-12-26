@@ -8,7 +8,7 @@
 
 ## Configure delegated access before asking users to reconnect
 
-The current manifest version is `0.8.0-p1`. Keep the
+The current manifest version is `0.8.3-p1`. Keep the
 existing confidential OAuth client, for example `mattermost`. The internal
 Mattermost plugin ID remains `mattermost-oidc`; Plane's browser client can remain
 `plane-web`; the API audience is `plane-api`.
@@ -91,7 +91,7 @@ npm test
 npm run build
 cd ..
 make bundle
-python3 scripts/test_bundle.py dist/mattermost-oidc-0.8.0-p1.tar.gz
+python3 scripts/test_bundle.py dist/mattermost-oidc-0.8.3-p1.tar.gz
 python3 scripts/check_fork_docs.py
 ```
 

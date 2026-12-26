@@ -61,6 +61,29 @@ func TestGetStringClaim(t *testing.T) {
 	}
 }
 
+// TestSplitFullName checks the combined-name splitting used as a fallback for the
+// first/last name claims, which mirrors Mattermost's own GitLab provider (#54).
+func TestSplitFullName(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		first string
+		last  string
+	}{
+		{"two words", "John Doe", "John", "Doe"},
+		{"single word leaves the last name empty", "Cher", "Cher", ""},
+		{"multi-word last name", "Ludwig van Beethoven", "Ludwig", "van Beethoven"},
+		{"extra whitespace collapses into single spaces", "  Jane   Doe  ", "Jane", "Doe"},
+		{"empty string", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, last := splitFullName(tc.input)
+			require.Equal(t, tc.first, first)
+			require.Equal(t, tc.last, last)
+		})
+	}
+}
+
 func TestGetBoolClaim(t *testing.T) {
 	claims := map[string]interface{}{
 		"email_verified": true,
@@ -387,6 +410,60 @@ func TestUpdateUserIfChanged(t *testing.T) {
 	})
 }
 
+// TestLoginNameClaims logs in end-to-end with different claim sets to check that the full
+// name claim is only a fallback: each half of the split fills in a name the dedicated
+// first/last name claims did not provide (#54).
+func TestLoginNameClaims(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		claims map[string]any
+		first  string
+		last   string
+	}{
+		{"combined name only", map[string]any{"name": "John Doe"}, "John", "Doe"},
+		{"single-token combined name leaves the last name empty", map[string]any{"name": "Cher"}, "Cher", ""},
+		{"multi-token combined name", map[string]any{"name": "Ludwig van Beethoven"}, "Ludwig", "van Beethoven"},
+		{"combined name with extra whitespace", map[string]any{"name": "  Jane   Doe  "}, "Jane", "Doe"},
+		{"dedicated claims win", map[string]any{"given_name": "John", "family_name": "Doe", "name": "Wrong Name"}, "John", "Doe"},
+		{"split fills a missing last name", map[string]any{"given_name": "Jane", "name": "Jane Doe"}, "Jane", "Doe"},
+		{"split fills a missing first name", map[string]any{"family_name": "Doe", "name": "John Doe"}, "John", "Doe"},
+		{"full name in given_name splits too (Authentik)", map[string]any{"given_name": "authentik Default Admin", "name": "authentik Default Admin"}, "authentik", "Default Admin"},
+		{"full name in family_name splits too", map[string]any{"family_name": "Jane Doe", "name": "Jane Doe"}, "Jane", "Doe"},
+		{"full name in given_name padded like the combined name", map[string]any{"given_name": "  John Doe ", "name": "John Doe"}, "John", "Doe"},
+		{"non-string combined name is ignored", map[string]any{"name": 42}, "", ""},
+		{"no name claims leaves the profile untouched", nil, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newLoginEnv(t, testSite)
+			e.mu.Lock()
+			e.claims = tc.claims
+			e.mu.Unlock()
+
+			cfg := e.p.getConfiguration().Clone()
+			cfg.FirstNameClaim, cfg.LastNameClaim, cfg.NameClaim = "given_name", "family_name", "name"
+			e.p.setConfiguration(cfg)
+			e.p.loginSnapshot = makeLoginSnapshot(cfg, e.p.oidcProvider, e.p.oidcVerifier, e.p.oauth2Config, e.p.encryptionKey)
+
+			var updated *model.User
+			e.api.On("UpdateUser", mock.Anything).Return(func(u *model.User) (*model.User, *model.AppError) {
+				updated = u
+				return u, nil
+			})
+
+			rec := e.webLogin()
+			require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
+
+			if tc.first == "" && tc.last == "" {
+				require.Nil(t, updated, "an unchanged profile must not be written back")
+			} else {
+				require.NotNil(t, updated)
+				require.Equal(t, tc.first, updated.FirstName)
+				require.Equal(t, tc.last, updated.LastName)
+			}
+		})
+	}
+}
+
 func TestLoginUpdatesUsername(t *testing.T) {
 	newEnv := func(t *testing.T, username string, claims map[string]any) *loginEnv {
 		e := newLoginEnv(t, testSite)
@@ -485,6 +562,34 @@ func TestNonceMatches(t *testing.T) {
 			if got := nonceMatches(tt.expected, tt.got); got != tt.want {
 				t.Errorf("nonceMatches(%q, %q) = %v, want %v", tt.expected, tt.got, got, tt.want)
 			}
+		})
+	}
+}
+
+func TestSafeReturnTo(t *testing.T) {
+	for _, tt := range []struct {
+		name, in, want string
+	}{
+		{"root", "/", "/"},
+		{"path", "/team/town-square", "/team/town-square"},
+		{"path with query", "/team/town-square?x=1", "/team/town-square?x=1"},
+		{"subpath", "/chat/team/town-square", "/chat/team/town-square"},
+		{"empty", "", "/"},
+		{"absolute url", "https://evil.example", "/"},
+		{"protocol relative", "//evil.example", "/"},
+		{"backslash", "/\\evil.example", "/"},
+		{"scheme", "javascript:alert(1)", "/"},
+		{"relative", "team/town-square", "/"},
+		// Stripped by the URL parser, so these would collapse into "//evil.example".
+		{"tab", "/\t/evil.example", "/"},
+		{"line feed", "/\n/evil.example", "/"},
+		{"carriage return", "/\r/evil.example", "/"},
+		{"trailing tab", "/team\t", "/"},
+		{"null byte", "/team\x00", "/"},
+		{"delete", "/team\x7f", "/"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, safeReturnTo(tt.in))
 		})
 	}
 }

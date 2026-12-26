@@ -13,7 +13,8 @@ Upstream files and tests do not describe all of this fork's requirements.
 
 The original common ancestor is upstream `v0.6.2`, `99920ca`. Upstream `v0.7.0`
 was integrated from `cbb7bda`. Upstream `v0.8.0` was integrated from `7818bd0`
-as fork version `0.8.0-p1`. The version alone
+as fork version `0.8.0-p1`. Upstream `v0.8.3` was integrated from `bd12947`
+as fork version `0.8.3-p1`. The version alone
 cannot distinguish upstream from this fork. Record source SHA and archive SHA256.
 
 ## Contracts to preserve

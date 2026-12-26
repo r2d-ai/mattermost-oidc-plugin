@@ -25,7 +25,7 @@ identity gate blocks OIDC login; keep a separate native password administrator.
 - [Merge/backport procedure and required regression checks](upstream-updates.md)
 - [Plane broker configuration, keys, API, and operational limits](plane-broker-operations.md)
 
-The current plugin manifest is `0.8.0-p1`, based on upstream tag `v0.8.0` at `7818bd0`.
+The current plugin manifest is `0.8.3-p1`, based on upstream tag `v0.8.3` at `bd12947`.
 Upstream's matching version has different identity and delegated-access behavior. Identify builds by source SHA and archive SHA256.
 
 ## Why this plugin?
@@ -70,7 +70,7 @@ Please note that the OIDC provider must support **PKCE S256** (standard with OAu
 7. If credential persistence is enabled, plugin fences and optionally captures
    encrypted credentials before completing web, Desktop, or mobile login
 
-This covers **web and desktop** clients out of the box. For the **native mobile app**, an optional reverse-proxy shim ([`mobile-bridge/`](../mobile-bridge/README.md)) is required — see [Native mobile app](#native-mobile-app) below.
+This covers **web and desktop** clients out of the box. For the **native mobile app** as well as some **third-party apps** (such as [MattCha](https://www.mattcha.app/)), an additional reverse-proxy shim ([`mobile-bridge/`](../mobile-bridge/README.md)) is required — see [Native mobile app](#native-mobile-app) below.
 
 ## Prerequisites
 
@@ -175,6 +175,7 @@ Go to **System Console → Plugins → OIDC Authentication**:
 | **Email Claim**                          | OIDC claim for email              | `email`                                               |
 | **First Name Claim**                     | OIDC claim for first name         | `given_name`                                          |
 | **Last Name Claim**                      | OIDC claim for last name          | `family_name`                                         |
+| **Full Name Claim**                      | OIDC claim for the combined name  | `name`                                                |
 | **Position Claim**                       | OIDC claim for position/job title | `position`                                            |
 | **Email Verified Claim**                 | OIDC claim for email verification | _(empty, set to `email_verified` to enable)_          |
 | **Require Email Verified**               | Reject login if claim is not true | `false`                                               |
@@ -182,6 +183,8 @@ Go to **System Console → Plugins → OIDC Authentication**:
 | **Auto-link by email (unsupported)**      | Ignored compatibility setting; never grants identity ownership | `false` |
 | **Auto-Update Usernames on Login**       | Sync a bound account's username from the configured claim | `false` |
 | **Default Team**                         | Team slug for new users           | `main`                                                |
+
+First and last names are read from the **First Name Claim** and **Last Name Claim**. When one of them is missing, the **Full Name Claim** (default `name`, the OIDC standard claim) is used as a fallback: its first word becomes the first name, the remaining words the last name, the same way Mattermost's own GitLab SSO splits a combined name. A dedicated claim that carries the very combined name is not trusted either (some providers, such as Authentik, put the full name into `given_name`), so the split applies there too. This makes providers that only send a single name field (such as Dex or Authentik) work without configuration. Leave the setting empty to disable the fallback.
 
 Email is profile data, including when it is verified. It never establishes
 ownership of an existing account. Legacy OIDC users need an independently
@@ -212,7 +215,7 @@ The Mattermost Desktop app signs in through the system browser and returns to th
 
 - the app's server URL equals the configured `SiteURL`,
 - `mattermost://` is registered for the app, and
-- the identity provider is not served from the `SiteURL` origin.
+- the identity provider is not served from the `SiteURL` origin, unless the [mobile bridge](../mobile-bridge/README.md) rewrites the Desktop connect response for a same-origin provider (upstream issue #52).
 
 The system browser receives a one-time code, not a Mattermost session. The app
 redeems the code with its local verifier through `POST /oauth2/callback` within
@@ -259,7 +262,7 @@ complete callback with the intended client.
 3. Discovery Endpoint:
    https://sso.example.com/application/o/mostlymatter/.well-known/openid-configuration
 
-Note that Authentik doesn't have a `family_name` claim. Mattermost optimistically skips parsing the family name if not present.
+Note that Authentik doesn't have a `family_name` claim and its default mapping puts the full name into `given_name` (see [authentik#23231](https://github.com/goauthentik/authentik/issues/23231)). Mattermost optimistically skips parsing the family name if not present. With the default **Full Name Claim** of `name`, the first and last name are derived from the combined `name` claim: the first word becomes the first name, the remaining words the last name. The full name that Authentik sends as `given_name` is recognized as such and ignored. Note also that Authentik's default `email` mapping always sends `email_verified: false`, so **Require Email Verified** must stay off unless you customize the mapping.
 
 ## Project Structure
 
@@ -325,15 +328,25 @@ This plugin creates sessions directly after a successful OIDC flow and does **no
 
 The plugin's login button only renders in the web and desktop clients. The **native Mattermost mobile app** hardcodes its SSO to the core OpenID flow: it shows an OpenID button only when the *client config* advertises it, and always posts the flow to the core endpoint `/oauth/openid/mobile_login` — neither of which a plugin can influence.
 
-To bridge this, the repository ships an optional reverse-proxy shim in [`mobile-bridge/`](../mobile-bridge/README.md). Placed in front of Mattermost in your ingress, it intercepts exactly two paths for mobile clients and forwards everything else (REST, WebSocket, files, `/plugins/...`) untouched:
+To bridge this, the repository ships an optional reverse-proxy shim in [`mobile-bridge/`](../mobile-bridge/README.md). Placed in front of Mattermost in your ingress, it intercepts the client-config and login routes described below and forwards everything else (REST, WebSocket, files, `/plugins/...`) untouched:
 
 ```
-mobile app ──▶ ingress ──▶ /api/v4/config/client      → bridge (inject EnableSignUpWithOpenId=true, mobile UA only)
-                           /oauth/openid/mobile_login → bridge (302 → plugin connect with mobile_redirect)
-                           everything else            → Mattermost
+Hop 1  app ──▶ /api/v4/config/client (with UA: "Mattermost Mobile/…")
+       bridge: spoofs EnableSignUpWithOpenId=true (if plugin enabled) → button appears
+
+Hop 2  app hands the URL to the OS "embedded" browser
+       browser ──▶ /oauth/openid/mobile_login?redirect_to=mmauth://callback
+       bridge sees the native callback scheme → 302 to connect?mobile_redirect=mmauth://callback
+       → IdP → callback → plugin renders a page that auto-redirects to mmauth://callback?MMAUTHTOKEN=…&MMCSRF=…&srv=…
+       → app intercepts the scheme → logged in
 ```
 
-The plugin side handles the mobile callback by handing the session token back to the app via its custom URL scheme (`mmauth://callback?MMAUTHTOKEN=…&MMCSRF=…`), mirroring Mattermost core's `mobile_login` flow. Web and desktop clients are completely unaffected.
+The plugin side handles the mobile callback by handing the session token back to the app via its custom URL scheme (`mmauth://callback?MMAUTHTOKEN=…&MMCSRF=…&srv=…`, where `srv` is the issuing site URL), mirroring Mattermost core's `mobile_login` flow. Web and desktop clients are completely unaffected.
+
+Third-party desktop-class apps require the bridge if they rely on either the original OIDC endpoints (like `/oauth/gitlab/login`) or the `mobile_login` routes. This is what the extra `MOBILE_UA_MATCH` config option is used for.
+
+* **Apps using the mobile_login routes** (MattCha's "OAuth 2.0" button, Oxide): identical to the mobile flow above — native callback → deep link.
+* **Apps using core's web routes** (/oauth/{openid,gitlab}/{login,signup}): if their UA matches, the bridge 302s them to plain connect → web flow → cookie session in the client's browser. This works for apps whose in-app browser shares the cookie jar with the app, but cannot work for anything that opens a separate system browser (that's what the `mobile_login`/desktop flows are for). A `redirect_to` that is neither an in-site http(s) page nor a native scheme (e.g. a foreign app callback like `myapp://done`) is rejected with a 400 rather than failing silently.
 
 
 ## Troubleshooting

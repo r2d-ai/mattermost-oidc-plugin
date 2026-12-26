@@ -45,6 +45,40 @@ to `server-camp/mattermost-oidc-plugin`. For integration steps, use
 [identity migration](oidc-identity-migration.md) and
 [Plane broker operations](plane-broker-operations.md).
 
+## Upstream v0.8.3 integration
+
+The fork merges the 29 commits after `7818bd0cdb9a6d3b94f477749ed3cee8b6bf64db`
+through the exact `v0.8.3` tag,
+`bd1294786a137b417069e6a9f08e05459a59edfd`. The fork manifest uses `0.8.3-p1`.
+The server uses go-oidc 3.22.0; go-jose 4.1.9 and x/oauth2 0.38.0 are unchanged.
+Both modules still require Go 1.27.3.
+
+- Adopted upstream behavior: `return_to` values containing control characters
+  are rejected, including for Desktop redemption. A configured full-name claim
+  (default `name`) fills a missing first or last name by splitting the combined
+  name. The mobile deep link carries `srv`. The webapp validates authorize URLs
+  by scheme and keeps a pending Desktop verifier in `localStorage` with an
+  expiry so a login opened in a new tab completes.
+- Not adopted: upstream `AutoLinkMode`, `AutoLinkMigrateFrom`, `CanAutoLink`,
+  and the activation-time auto-link setting migration. This fork keeps the
+  single ignored `AutoLinkByEmail` compatibility setting and never links,
+  repairs, or re-links an account by email or raw subject mapping.
+- The mobile bridge now also routes third-party client SSO requests, signs its
+  start URLs, and can rewrite a Desktop connect response for a same-origin
+  identity provider. Only the bridge sets `authorize_url_external`. The
+  server's connect and callback handlers, identity gate, snapshot, capture, and
+  fencing are unchanged.
+- Fork files replaced by upstream were resolved to the fork version where the
+  fork removed the upstream feature: `getOrCreateUser` and its auto-link tests,
+  `migrateLegacyAutoLinkConfig`, and the System Console auto-link setting.
+- `TestLoginNameClaims` rebuilds the login snapshot after changing claim
+  settings, as the fork requires. `TestSplitFullName`,
+  `TestMobileLogin`, and `TestDesktopReturnToRejectsControlChars` cover the
+  adopted upstream behavior. The webapp tests seed the Desktop verifier through
+  the new storage helper.
+- No installed fixture evidence exists for this build. The results above come
+  from the module race suites, the webapp tests, and the archive validator.
+
 ## Upstream v0.8.0 integration
 
 The fork merges the 25 commits after `cbb7bda137571bd255497787601618f3ff3e1f6f`
@@ -243,7 +277,7 @@ specific entry points for review; this table is not a replacement for the suite.
 | HMAC, replay, colliding buckets, restart/node behavior and quotas | `TestBrokerSignatureBindsBodyPathAndMethod`, `TestBrokerReplayAcrossNodesAndRestart`, `TestBrokerInternalTransport`, `TestBrokerCollidingNoncesAndReplay`, `TestBrokerNonceRetentionAndCleanup`, `TestBrokerIntegrationQuotaPrecedesReplayStorage`, `TestUnknownUserDoesNotConsumeUserQuota` |
 | Exchange output, availability classification, final authority and budgets | `TestBrokerNeverReturnsRefreshOrIDToken`, `TestBrokerRejectsSignedTokenProfile`, `TestBrokerFinalAuthority`, `TestBrokerCredentialRingLossAfterNetwork`, `TestBrokerCredentialRingLossDuringLifecycleError`, `TestBrokerCredentialGenerationFailuresRemainReconnect`, `TestBrokerWholeCallTenSecondBudget`, `TestBrokerLoginSwitchIndependence` |
 | Desktop authority, ciphertext, expiry, delayed generation and completion | `TestDesktopLogin`, `TestDesktopRedeemRechecksForkAuthority`, `TestDesktopCaptureOccursOnlyAtRedeem`, `TestDesktopHandoffRejectsExpiredAndLegacyRecords`, `TestDesktopFailureRevokesOnlyNewSession`, `TestDesktopHandoffCannotReplaceLaterCredentials`, `TestDesktopOptionalCaptureFailureFencesOldCredentials`, `TestDesktopDelayedCaptureCASCannotFenceConcurrentDisconnect`, `TestDesktopCancelledRedeemAndLostConsumeAcknowledgement`, `TestDesktopCodeIsSingleUse`, `TestDesktopPersistenceSwitchTiming` |
-| Mobile bridge | `TestHandleMobileLogin`, `TestRewriteClientConfig` in `mobile-bridge/main_test.go` |
+| Mobile bridge | `TestHandleMobileSSORoute` (upstream v0.8.3 replacement for the removed upstream test of the same route), `TestHandleWebSSORoute`, `TestRewriteClientConfig` in `mobile-bridge/main_test.go`; plugin-side deep link in `TestMobileLogin` |
 | Archive | `scripts/test_bundle_validator.py` plus `scripts/test_bundle.py` against the actual built archive; CI release checks executable bits and version |
 
 ## Session and Desktop merge decisions
